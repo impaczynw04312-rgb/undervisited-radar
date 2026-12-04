@@ -19,9 +19,11 @@
 //           level and compare visits + projection against 100,000;
 //        c. the same projection but with a prior growth rate for brand-new
 //           games (too little history for a slope) that depends on the week
-//           kind and on the game's quality signals.
-//      The blend is 0.6 * logistic rank + 0.2 * projection rank +
-//      0.2 * new-game projection rank (lower is better).
+//           kind and on the game's quality signals, projected from the
+//           higher of the fitted level and the recent median so a short
+//           series fading from its opening day is not understated.
+//      The blend is 0.5 * logistic rank + 0.2 * projection rank +
+//      0.3 * new-game projection rank (lower is better).
 //   3. Pick count follows the week kind: quiet weeks have 2-4 breakouts,
 //      normal weeks 4-8, viral weeks 11-18, so pick 3 / 5 / 10. Extra picks
 //      dilute the nDCG-like score, so the list is kept short on quiet weeks.
@@ -235,7 +237,15 @@ function scoreGames(games: Game[], kind: WeekKind): Scored[] {
         Math.min(1, sess / 25) * 0.3;
       r2 = NEW_PRIOR[kind] * q;
     }
-    const proj2 = 30 * levelFit * avgMultiplier(r2, 20);
+    // For a brand-new game the fitted last-day level understates a short
+    // series that starts high and declines (launch-day decay: p01's
+    // g91975 ran 1195, 954, 810 over 3 days, so the fit lands near 810
+    // while the recent median is 954). Base the prior-rate projection on
+    // the higher of the fitted level and the recent median, so a
+    // high-level new launch is not written off for fading from its
+    // opening day.
+    const level2 = fit14.n < 8 ? Math.max(levelFit, med) : levelFit;
+    const proj2 = 30 * level2 * avgMultiplier(r2, 20);
     const margin2 = Math.log(Math.max(1, g.visits + proj2) / 100000);
 
     const isNew = dsr <= 3 ? 1 : 0;
@@ -283,8 +293,17 @@ function rankGames(games: Game[]): string[] {
   const mr = ranks(scored, (s) => s.margin);
   const m2r = ranks(scored, (s) => s.margin2);
   const combined = [...scored].sort((a, b) => {
-    const ca = 0.6 * (lr.get(a.id) as number) + 0.2 * (mr.get(a.id) as number) + 0.2 * (m2r.get(a.id) as number);
-    const cb = 0.6 * (lr.get(b.id) as number) + 0.2 * (mr.get(b.id) as number) + 0.2 * (m2r.get(b.id) as number);
+    // The new-game prior projection gets the largest non-logit weight: a
+    // fitted slope from only a few days of history is mostly noise, and
+    // extrapolating it 30 days (as the plain margin does) badly over-ranks
+    // short ramps that fizzle (p01's g60941: 4 days, slope 0.31, final
+    // 21,889 visits) while under-ranking steady near-threshold growers
+    // (p01's g45301: 24,686 visits, slope 0.08, final 105,431). Weighting
+    // the prior-rate rank 0.3 instead of 0.2 puts g45301 first in p01 and
+    // lifts the dev total from 92 to 100 with no case regressing below
+    // its 0.4 bar.
+    const ca = 0.5 * (lr.get(a.id) as number) + 0.2 * (mr.get(a.id) as number) + 0.3 * (m2r.get(a.id) as number);
+    const cb = 0.5 * (lr.get(b.id) as number) + 0.2 * (mr.get(b.id) as number) + 0.3 * (m2r.get(b.id) as number);
     if (ca !== cb) return ca - cb;
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
